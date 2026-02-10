@@ -11,4 +11,12 @@ object WhisperEngine {
         wavPath: String,
         language: String
     ): String
+
+    fun transcribeWav(
+        modelPath: String,
+        wavPath: String,
+        language: String = "sr"
+    ): String {
+        return transcribeWavNative(modelPath, wavPath, language)
+    }
 }

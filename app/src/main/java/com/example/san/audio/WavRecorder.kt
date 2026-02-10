@@ -7,35 +7,42 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
 
 class WavRecorder(
     private val sampleRate: Int = 16000,
-    private val channelConfig: Int = AudioFormat.CHANNEL_IN_MONO,
-    private val audioFormat: Int = AudioFormat.ENCODING_PCM_16BIT
+    private val channels: Int = 1,
+    private val bitsPerSample: Int = 16
 ) {
     private var audioRecord: AudioRecord? = null
     private var recThread: Thread? = null
     private val isRecording = AtomicBoolean(false)
 
     private var outFile: File? = null
-    private var dataBytesWritten: Long = 0L
 
     fun isRecording(): Boolean = isRecording.get()
 
     fun start(outputWavFile: File) {
         if (isRecording.get()) return
 
-        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
-        if (minBuf == AudioRecord.ERROR || minBuf == AudioRecord.ERROR_BAD_VALUE) {
-            throw IllegalStateException("Neispravan minBufferSize: $minBuf")
+        val channelConfig = if (channels == 1) {
+            AudioFormat.CHANNEL_IN_MONO
+        } else {
+            AudioFormat.CHANNEL_IN_STEREO
         }
+        val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+
+        val minBufBytes = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+        if (minBufBytes <= 0) throw IllegalStateException("Neispravan minBufferSize: $minBufBytes")
+
+        val bufferSizeBytes = max(minBufBytes, sampleRate) * 2
 
         val ar = AudioRecord(
             MediaRecorder.AudioSource.MIC,
             sampleRate,
             channelConfig,
             audioFormat,
-            minBuf * 2
+            bufferSizeBytes
         )
 
         if (ar.state != AudioRecord.STATE_INITIALIZED) {
@@ -47,11 +54,8 @@ class WavRecorder(
         if (outputWavFile.exists()) outputWavFile.delete()
 
         outFile = outputWavFile
-        dataBytesWritten = 0L
 
-        FileOutputStream(outputWavFile).use { fos ->
-            fos.write(makeWavHeaderPlaceholder())
-        }
+        FileOutputStream(outputWavFile).use { it.write(ByteArray(44)) }
 
         audioRecord = ar
         isRecording.set(true)
@@ -59,14 +63,21 @@ class WavRecorder(
         ar.startRecording()
 
         recThread = Thread {
-            val buffer = ByteArray(minBuf)
+            val shortBuf = ShortArray(minBufBytes / 2)
             try {
                 FileOutputStream(outputWavFile, true).use { fos ->
                     while (isRecording.get()) {
-                        val read = ar.read(buffer, 0, buffer.size)
-                        if (read > 0) {
-                            fos.write(buffer, 0, read)
-                            dataBytesWritten += read.toLong()
+                        val readShorts = ar.read(shortBuf, 0, shortBuf.size)
+                        if (readShorts > 0) {
+                            val bytes = ByteArray(readShorts * 2)
+                            var bi = 0
+                            for (i in 0 until readShorts) {
+                                val s = shortBuf[i].toInt()
+                                bytes[bi++] = (s and 0xFF).toByte()
+                                bytes[bi++] = ((s shr 8) and 0xFF).toByte()
+                            }
+                            fos.write(bytes)
+                            fos.flush()
                         }
                     }
                 }
@@ -83,47 +94,50 @@ class WavRecorder(
         val ar = audioRecord
         audioRecord = null
 
-        try {
-            ar?.stop()
-        } catch (_: Throwable) { }
-        try {
-            ar?.release()
-        } catch (_: Throwable) { }
+        try { ar?.stop() } catch (_: Throwable) {}
+        try { ar?.release() } catch (_: Throwable) {}
 
-        try {
-            recThread?.join(800)
-        } catch (_: Throwable) { }
+        try { recThread?.join() } catch (_: Throwable) {}
         recThread = null
 
         val file = outFile
         if (file != null) {
-            fixWavHeader(file, dataBytesWritten)
+            val pcmDataSizeBytes = (file.length() - 44L).coerceAtLeast(0L)
+            fixWavHeader(
+                wavFile = file,
+                pcmDataSizeBytes = pcmDataSizeBytes,
+                sampleRate = sampleRate,
+                channels = channels,
+                bitsPerSample = bitsPerSample
+            )
         }
+
         return file
     }
 
-    private fun makeWavHeaderPlaceholder(): ByteArray {
-        // 44 bajta WAV header (RIFF + fmt + data), popunjava se u fixWavHeader
-        return ByteArray(44) { 0 }
-    }
-
-    private fun fixWavHeader(wavFile: File, pcmDataSize: Long) {
-        val channels = if (channelConfig == AudioFormat.CHANNEL_IN_MONO) 1 else 2
-        val bitsPerSample = 16
-        val byteRate = sampleRate * channels * (bitsPerSample / 8)
-        val blockAlign = (channels * (bitsPerSample / 8)).toShort()
-        val riffChunkSize = 36 + pcmDataSize
+    private fun fixWavHeader(
+        wavFile: File,
+        pcmDataSizeBytes: Long,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int
+    ) {
+        val bytesPerSample = bitsPerSample / 8
+        val byteRate = sampleRate * channels * bytesPerSample
+        val blockAlign = (channels * bytesPerSample).toShort()
+        val dataSize = pcmDataSizeBytes.toInt()
+        val riffChunkSize = 36 + dataSize
 
         RandomAccessFile(wavFile, "rw").use { raf ->
             raf.seek(0)
 
             raf.writeBytes("RIFF")
-            raf.writeIntLE(riffChunkSize.toInt())
+            raf.writeIntLE(riffChunkSize)
             raf.writeBytes("WAVE")
 
             raf.writeBytes("fmt ")
-            raf.writeIntLE(16) // PCM
-            raf.writeShortLE(1) // audio format = PCM
+            raf.writeIntLE(16)
+            raf.writeShortLE(1)
             raf.writeShortLE(channels.toShort())
             raf.writeIntLE(sampleRate)
             raf.writeIntLE(byteRate)
@@ -131,24 +145,20 @@ class WavRecorder(
             raf.writeShortLE(bitsPerSample.toShort())
 
             raf.writeBytes("data")
-            raf.writeIntLE(pcmDataSize.toInt())
+            raf.writeIntLE(dataSize)
         }
     }
 
-    private fun RandomAccessFile.writeIntLE(value: Int) {
-        write(byteArrayOf(
-            (value and 0xff).toByte(),
-            ((value shr 8) and 0xff).toByte(),
-            ((value shr 16) and 0xff).toByte(),
-            ((value shr 24) and 0xff).toByte()
-        ))
+    private fun RandomAccessFile.writeIntLE(v: Int) {
+        write(v and 0xFF)
+        write((v shr 8) and 0xFF)
+        write((v shr 16) and 0xFF)
+        write((v shr 24) and 0xFF)
     }
 
-    private fun RandomAccessFile.writeShortLE(value: Short) {
-        val v = value.toInt()
-        write(byteArrayOf(
-            (v and 0xff).toByte(),
-            ((v shr 8) and 0xff).toByte()
-        ))
+    private fun RandomAccessFile.writeShortLE(v: Short) {
+        val i = v.toInt()
+        write(i and 0xFF)
+        write((i shr 8) and 0xFF)
     }
 }

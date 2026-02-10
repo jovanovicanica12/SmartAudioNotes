@@ -19,6 +19,5 @@ class AppContainer(context: Context) {
     val addTag = AddTag(repo)
     val removeTag = RemoveTag(repo)
     val setTranscript = SetTranscript(repo)
-
     val whisperService = WhisperService(context)
 }

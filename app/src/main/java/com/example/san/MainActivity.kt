@@ -8,15 +8,14 @@ import com.example.san.nav.NavGraph
 import java.io.File
 import java.io.FileOutputStream
 
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         ensureModelCopied(
             context = this,
-            assetPath = "whisper/ggml-tiny-q5_1.bin",
-            outName = "ggml-tiny-q5_1.bin"
+            assetPath = "whisper/ggml-base-q5_1.bin",
+            outName = "ggml-base-q5_1.bin"
         )
 
         setContent {

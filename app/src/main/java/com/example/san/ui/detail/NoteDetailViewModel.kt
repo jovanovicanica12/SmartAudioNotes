@@ -10,9 +10,11 @@ import com.example.san.domain.usecase.RemoveTag
 import com.example.san.domain.usecase.RenameNote
 import com.example.san.domain.usecase.SetTranscript
 import com.example.san.whisper.WhisperService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class DetailUiState(
@@ -108,9 +110,12 @@ class NoteDetailViewModel(
     fun transkribuj() {
         val note = _ui.value.data?.note ?: return
         _ui.value = _ui.value.copy(transkribuje = true, greska = null)
+
         viewModelScope.launch {
             runCatching {
-                val text = whisper.transcribe(note.audioPath, "sr")
+                val text = withContext(Dispatchers.IO) {
+                    whisper.transcribe(note.audioPath, "sr")
+                }
                 setTranscript(noteId, text)
             }.onFailure {
                 _ui.value = _ui.value.copy(greska = it.message ?: "Transkripcija nije uspela.")
